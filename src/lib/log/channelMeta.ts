@@ -17,6 +17,8 @@ export const CHANNEL_META: Record<string, Meta> = {
   RPM: { unit: 'rpm', group: 'Engine', plausible: [0, 9000] },
   Speed: { unit: 'km/h', group: 'Engine', plausible: [0, 300], constantOk: true },
   Load: { unit: 'Ev%', group: 'Engine', plausible: [0, 300] },
+  // OBD2 calculated load (PID 04): a different scale from Mitsubishi Ev%, kept apart on purpose.
+  CalcLoad: { unit: '%', group: 'Engine', plausible: [0, 100] },
   TPS: { unit: '%', group: 'Engine', plausible: [0, 100] },
   Boost: { unit: 'psi', group: 'Engine', plausible: [-15, 40] },
   Octane: { unit: '', group: 'Engine', plausible: [0, 255], constantOk: true },

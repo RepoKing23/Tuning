@@ -5,14 +5,16 @@ import { TablesPage } from './pages/TablesPage';
 import { TunePage } from './pages/TunePage';
 import { DynoPage } from './pages/DynoPage';
 import { PowerPage } from './pages/PowerPage';
+import { LivePage } from './pages/LivePage';
 
-type Tab = 'viewer' | 'tables' | 'tune' | 'power' | 'dyno';
+type Tab = 'viewer' | 'tables' | 'tune' | 'power' | 'live' | 'dyno';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'viewer', label: 'Log Viewer' },
   { id: 'tables', label: 'ROM Tables' },
   { id: 'tune', label: 'AI Tuning' },
   { id: 'power', label: 'Power' },
+  { id: 'live', label: 'Live' },
   { id: 'dyno', label: 'Dyno' },
 ];
 
@@ -56,6 +58,8 @@ export default function App() {
         {tab === 'tables' && (
           <TablesPage pendingTable={pendingTable} onConsumePending={() => setPendingTable(null)} />
         )}
+        {/* Kept mounted so a live session survives switching tabs. */}
+        <div style={{ display: tab === 'live' ? 'contents' : 'none' }}><LivePage /></div>
         {tab === 'power' && (
           <PowerPage onOpenTable={(name) => { setPendingTable(name); setTab('tables'); }} />
         )}

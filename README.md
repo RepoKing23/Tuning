@@ -233,6 +233,25 @@ the ECU interpolates, the wideband shifted back by its transport delay (adjustab
   another degree, bands at MBT give the degree back (knock margin for free), and
   any band that knocked loses two.
 
+### Live (real-time pull coach)
+
+Streams the car into the app while you drive, through your Tactrix OpenPort 2.0
+and, optionally, a wideband on its own serial cable. A small helper,
+`helper/tuner_link.py`, runs on the laptop and serves the data on localhost only
+(see [helper/README.md](helper/README.md)). EvoScan must be closed while it runs,
+because only one program can hold the cable.
+
+- **Pull coach**: waits for a warm engine and cool intake air, has you settle at
+  the start rpm, then calls *full throttle now* and *lift* at the rpm you set.
+  It speaks the cues, so the driver never has to read the screen.
+- **Alarms**: knock and lean-at-full-throttle sound a tone and a spoken warning
+  the moment they appear.
+- **Each pull is judged** as good, knock, lean, gear change or too short.
+- **Coverage map**: shows which High Octane spark cells the session has reached,
+  and where knock or lean showed up, so you know where the next pull should go.
+- **Save as log**: turns the session into an ordinary log for the Tune, Power
+  and Dyno tabs. *Replay a log* runs the coach over a saved CSV with no car.
+
 ### Optional Claude layer
 
 Off by default and not needed for anything above. Supply your own Anthropic API
@@ -290,11 +309,13 @@ src/lib/log/     CSV parsing, channel metadata, health gate
 src/lib/rom/     definition XML, scaling expressions, table reads, ROM identity
 src/lib/tune/    sample binning, MAF, timing and overrun-fuel recommenders, tune profiles
 src/lib/dyno/    virtual dyno: pull detection, power and torque from a road log
+src/lib/live/    live sources, recorder, pull coach and voice cues
 src/lib/ai/      optional Claude explanation layer
 src/components/  viewer, table and tuning UI
-src/pages/       the four tabs
+src/pages/       the six tabs
+helper/          tuner_link.py: OpenPort 2.0 + wideband to the Live tab
 samples/         the ROM, definition and logs the tests run against
-tests/           119 tests, against those real files and synthetic pulls
+tests/           126 tests, against those real files and synthetic pulls
 ```
 
 ## Notes on the defaults
