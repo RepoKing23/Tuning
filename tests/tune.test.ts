@@ -162,6 +162,9 @@ describe('timing recommender', () => {
       profile: 'eco', minSamples: 60, intensity: 1, timeRange: null,
     });
     for (const s of rec.suggestions.values()) {
+      // Knock is the exception: one real event is reason enough to retard,
+      // however few samples the cell holds.
+      if (s.knock > 0) { expect(s.delta).toBeLessThan(0); continue; }
       expect(s.samples).toBeGreaterThanOrEqual(60);
     }
     expect(rec.starved).toBeGreaterThan(0);
@@ -564,8 +567,9 @@ describe('AFR analysis', () => {
     expect(a.closedLoopSamples).toBeGreaterThan(2000);
     expect(Math.abs(a.closedLoopMedianPct)).toBeLessThan(1);
 
-    // Open loop carries the real error.
-    expect(a.openLoopSamples).toBeGreaterThan(200);
+    // Open loop carries the real error. Tip-in samples are excluded, so this
+    // is fewer than the raw count of enriched rows.
+    expect(a.openLoopSamples).toBeGreaterThan(150);
     expect(a.openLoopMedianPct).toBeGreaterThan(3);
     expect(a.openLoopMedianPct).toBeLessThan(5);
 

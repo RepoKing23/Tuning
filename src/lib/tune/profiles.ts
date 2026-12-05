@@ -167,9 +167,17 @@ export const PROFILES: Record<ProfileId, Profile> = {
  * Interpolated between these breakpoints. Above 100 Ev% the engine is under
  * boost, where the ceiling falls away sharply.
  */
+/*
+ * The first version of this curve sat below the stock map: 15° at 100 Ev%
+ * against the 22-26° the factory runs there, so 108 of 260 stock cells were
+ * already "over the ceiling" and the Power profile could never touch the region
+ * where power is made. These values sit a few degrees above the stock 4B11 NA
+ * map — room for a measured step or two, not a licence to chase MBT blind. The
+ * dyno-validated timing sweep is how you find out whether more is worth having.
+ */
 const ADVANCE_CEILING: [load: number, degrees: number][] = [
-  [0, 45], [20, 44], [30, 42], [40, 38], [50, 34], [60, 30],
-  [70, 26], [80, 22], [90, 18], [100, 15], [150, 11], [260, 8],
+  [0, 48], [20, 47], [30, 45], [40, 42], [50, 39], [60, 36],
+  [70, 34], [80, 32], [90, 31], [100, 30], [150, 20], [260, 12],
 ];
 
 export function advanceCeiling(load: number): number {

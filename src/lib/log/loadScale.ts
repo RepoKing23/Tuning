@@ -156,3 +156,32 @@ export function detectLoadScale(logs: LogFile[], afrMap: TableData | null): Load
     message,
   };
 }
+
+/**
+ * A load scale for each log.
+ *
+ * Logs recorded with different logger profiles can disagree with the ROM by
+ * different factors, and one factor for the lot files half of them in the wrong
+ * column. Each log is checked on its own; a log with too little enrichment to
+ * judge (a cruise, an idle) inherits the factor the logs agree on together.
+ */
+export function perLogLoadScales(logs: LogFile[], afrMap: TableData | null): {
+  combined: LoadScale;
+  byLog: Map<string, LoadScale>;
+} {
+  const combined = detectLoadScale(logs, afrMap);
+  const byLog = new Map<string, LoadScale>();
+  for (const log of logs) {
+    const own = detectLoadScale([log], afrMap);
+    byLog.set(
+      log.id,
+      own.confidence === 'high'
+        ? own
+        : {
+            ...combined,
+            message: `${log.name}: ${own.message} Using the factor from all selected logs, ×${combined.factor}.`,
+          },
+    );
+  }
+  return { combined, byLog };
+}

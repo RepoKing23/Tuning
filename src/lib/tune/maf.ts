@@ -4,7 +4,7 @@ import type { ChannelHealth } from '../log/channelHealth';
 import type { LogFile } from '../log/types';
 import { clampAndQuantise } from '../rom/readTable';
 import type { TableData } from '../rom/readTable';
-import { median, nearestIndex } from './binning';
+import { median, nearestIndex, valueAtTime, WIDEBAND_LAG_S } from './binning';
 import { MIN_SAMPLES, SATURATION_SAMPLES } from './profiles';
 import { blocked } from './types';
 import type { CellSuggestion, Recommendation } from './types';
@@ -20,6 +20,8 @@ export interface MafOptions {
   enforceMonotonic: boolean;
   /** Reject samples where |dMAF/dt| exceeds this, in volts per second. */
   maxVoltRate: number;
+  /** Wideband transport delay to undo, seconds. */
+  wbLagSeconds?: number;
 }
 
 /**
@@ -113,7 +115,10 @@ export function recommendMaf(
   let outOfPart = 0;
   let closedLoop = 0;
 
-  for (const { log, feedback } of usable) {
+  let cold = 0;
+  const lag = options.wbLagSeconds ?? WIDEBAND_LAG_S;
+  for (const { log, feedback, health } of usable) {
+    const ect = health.get('Cooltemp')?.status === 'ok' ? log.byName.get('Cooltemp') : undefined;
     const maf = log.byName.get('MAF_Voltage');
     if (!maf) { notes.push(`${log.name}: no MAF_Voltage channel, skipped.`); continue; }
 
@@ -140,6 +145,8 @@ export function recommendMaf(
       }
       if (rpm && !Number.isNaN(rpm.values[i]) && rpm.values[i] < 500) { rejected++; continue; }
       if (!inThisPart(v)) { rejected++; outOfPart++; continue; }
+      // Warm-up enrichment is its own table; it is not MAF error.
+      if (ect && !Number.isNaN(ect.values[i]) && ect.values[i] < 70) { rejected++; cold++; continue; }
 
       let error: number;
       if (feedback.source === 'trims') {
@@ -155,7 +162,13 @@ export function recommendMaf(
         if (seen === 0) { rejected++; continue; }
         error = total;
       } else {
-        const measured = wb ? wb.values[i] : NaN;
+        // The wideband reads the exhaust of a moment ago; pair this row's MAF
+        // voltage with the mixture it actually produced.
+        const measured = wb
+          ? lag > 0
+            ? valueAtTime(wb.values, log.time, log.time[i] + lag, (x) => isPlausible('WideBandAF', x))
+            : wb.values[i]
+          : NaN;
         const want = target ? target.values[i] : NaN;
         // Rail values are sentinels, not measurements: a wideband reports 0
         // before light-off and 99.9 outside its measurable range. Rejected per
@@ -274,6 +287,9 @@ export function recommendMaf(
         : '') +
       '.',
   );
+  if (cold > 0) {
+    notes.push(`${cold.toLocaleString()} cold-engine samples were excluded (warm-up enrichment is not MAF error).`);
+  }
   if (closedLoop > 0) {
     notes.push(
       `${closedLoop.toLocaleString()} closed-loop samples were excluded. Their error is ~0 by ` +

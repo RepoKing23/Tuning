@@ -258,3 +258,71 @@ export function cellStat(cell: CellStats, channel: string, stat: 'mean' | 'media
     case 'min': return Math.min(...arr);
   }
 }
+
+// --- time alignment and interpolated attribution -----------------------------
+
+/**
+ * Wideband transport delay, seconds.
+ *
+ * Exhaust takes time to reach the sensor and the controller filters its output,
+ * so the AFR in a log row belongs to the combustion of a moment earlier. In the
+ * sample logs the measured AFR follows a commanded enrichment step by about
+ * 0.2-0.4 s. Pairing each row's AFR with that row's rpm and load attributes the
+ * mixture to the wrong cell whenever the engine is moving — which, in a pull, is
+ * always.
+ */
+export const WIDEBAND_LAG_S = 0.25;
+
+/**
+ * A channel's value at an arbitrary time, linearly interpolated.
+ * NaN outside the log or when either neighbour is NaN.
+ */
+export function valueAtTime(
+  values: Float64Array,
+  time: Float64Array,
+  t: number,
+  /** Both bracketing samples must pass, so a rail value is never blended into a reading. */
+  ok: (v: number) => boolean = (v) => !Number.isNaN(v),
+): number {
+  const n = time.length;
+  if (n === 0 || t < time[0] || t > time[n - 1]) return NaN;
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (time[mid] <= t) lo = mid; else hi = mid;
+  }
+  const a = values[lo], b = values[hi];
+  if (!ok(a) || !ok(b)) return NaN;
+  const span = time[hi] - time[lo];
+  if (!(span > 0)) return a;
+  const f = (t - time[lo]) / span;
+  if (f <= 0) return a;
+  if (f >= 1) return b;
+  return a + (b - a) * f;
+}
+
+/**
+ * Split a value between the two axis breakpoints around it, the way the ECU
+ * itself interpolates a map. A sample at 75 Ev% between the 70 and 80 columns
+ * belongs half to each, not wholly to whichever happens to be nearer — at the
+ * 4-5 samples per second a pull gives, snapping throws away information the
+ * cells on either side need.
+ */
+export function axisWeights(axis: number[], v: number): { i: number; w: number }[] {
+  const n = axis.length;
+  if (n === 0 || !Number.isFinite(v)) return [];
+  if (n === 1 || v <= axis[0]) return [{ i: 0, w: 1 }];
+  if (v >= axis[n - 1]) return [{ i: n - 1, w: 1 }];
+  for (let i = 1; i < n; i++) {
+    if (v <= axis[i]) {
+      const f = (v - axis[i - 1]) / (axis[i] - axis[i - 1]);
+      return [{ i: i - 1, w: 1 - f }, { i, w: f }];
+    }
+  }
+  return [{ i: n - 1, w: 1 }];
+}
+
+/** Rate of change of a channel at row i, per second. Exported for the WOT path. */
+export function rateAt(values: Float64Array, time: Float64Array, i: number): number {
+  return rateOfChange(values, time, i);
+}

@@ -18,7 +18,7 @@ import { analyseAfr, recommendFuelMap, DEFAULT_AFR_OPTIONS } from '../lib/tune/a
 import { AfrDiagnosis } from '../components/tune/AfrDiagnosis';
 import { KnockAssistant } from '../components/tune/KnockAssistant';
 import { analyseKnock, recommendKnockRetard, recommendNoiseFloor } from '../lib/tune/knock';
-import { detectLoadScale } from '../lib/log/loadScale';
+import { perLogLoadScales } from '../lib/log/loadScale';
 import { analyseOverrun, recommendOverrunAfr } from '../lib/tune/overrun';
 import { getTempUnit } from '../lib/log/prefs';
 
@@ -94,10 +94,19 @@ export function TunePage({ onOpenTable }: TunePageProps = {}) {
    * they do every cell attribution lands in the wrong column. Derived once here
    * and threaded through every analysis.
    */
-  const loadScale = useMemo(
-    () => detectLoadScale(logs.map((l) => l.log), tableByName(AFR_MAP)),
+  const scales = useMemo(
+    () => perLogLoadScales(logs.map((l) => l.log), tableByName(AFR_MAP)),
     [logs, tableByName],
   );
+  const loadScale = scales.combined;
+  /** Every analysis gets each log with its own load scale attached. */
+  const inputs = useMemo(
+    () => logs.map(({ log, health }) => ({
+      log, health, loadScale: scales.byLog.get(log.id)?.factor ?? loadScale.factor,
+    })),
+    [logs, scales, loadScale],
+  );
+  const rescaled = [...scales.byLog.values()].filter((s) => s.factor !== 1);
 
   const mafTables = useMemo(() => {
     if (!ready || !def || !rom) return [];
@@ -133,13 +142,13 @@ export function TunePage({ onOpenTable }: TunePageProps = {}) {
 
   const knockAnalysis = useMemo(() => {
     if (target !== 'knock' || logs.length === 0) return null;
-    return analyseKnock(logs.map(({ log, health }) => ({ log, health })), knockOptions);
-  }, [target, logs, knockOptions]);
+    return analyseKnock(inputs, knockOptions);
+  }, [target, inputs, knockOptions]);
 
   const afrAnalysis = useMemo(() => {
     if (target !== 'afr' || !table || logs.length === 0) return null;
     return analyseAfr(
-      logs.map(({ log, health }) => ({ log, health })),
+      inputs,
       mafTables,
       table,
       {
@@ -147,12 +156,11 @@ export function TunePage({ onOpenTable }: TunePageProps = {}) {
         injectorTable: tableByName('Injector Scaling'),
       },
     );
-  }, [target, table, logs, mafTables, minSamples, loadScale, tableByName]);
+  }, [target, table, inputs, mafTables, minSamples, loadScale, tableByName]);
 
   const recommendation = useMemo(() => {
     if (!table) return blocked('Load a ROM, its definition and a datalog to get suggestions.');
     if (logs.length === 0) return blocked('No logs selected. Tick at least one in the Files panel.');
-    const inputs = logs.map(({ log, health }) => ({ log, health }));
     if (target === 'maf') return recommendMaf(inputs, table, { ...DEFAULT_MAF_OPTIONS, minSamples });
     if (target === 'afr') {
       return recommendFuelMap(inputs, mafTables, table, {
@@ -169,7 +177,7 @@ export function TunePage({ onOpenTable }: TunePageProps = {}) {
       profile, minSamples, intensity, timeRange: null, overrunWindow,
       loadScale: loadScale.factor,
     });
-  }, [table, logs, target, profile, intensity, minSamples, overrunWindow, mafTables,
+  }, [table, inputs, target, profile, intensity, minSamples, overrunWindow, mafTables,
       loadScale, knockMode, knockOptions, tableByName]);
 
   const overrunActive = target === 'timing' && PROFILES[profile].overrun;
@@ -180,16 +188,16 @@ export function TunePage({ onOpenTable }: TunePageProps = {}) {
   const overrunAfr = useMemo(() => {
     if (!overrunActive || afrWarmTables.length === 0) return null;
     return recommendOverrunAfr(
-      logs.map(({ log, health }) => ({ log, health })),
+      inputs,
       afrWarmTables[0],
       { profile, intensity, overrunWindow: effectiveWindow, loadScale: loadScale.factor, minSamples },
     );
-  }, [overrunActive, afrWarmTables, logs, profile, intensity, effectiveWindow, loadScale, minSamples]);
+  }, [overrunActive, afrWarmTables, inputs, profile, intensity, effectiveWindow, loadScale, minSamples]);
 
   const overrunEvidence = useMemo(() => {
     if (!overrunActive || logs.length === 0) return null;
-    return analyseOverrun(logs.map(({ log, health }) => ({ log, health })), { profile, intensity });
-  }, [overrunActive, logs, profile, intensity]);
+    return analyseOverrun(inputs, { profile, intensity });
+  }, [overrunActive, inputs, profile, intensity]);
 
   const applyOverrunAfr = (onlyConfident: boolean) => {
     if (!overrunAfr) return;
@@ -218,7 +226,7 @@ export function TunePage({ onOpenTable }: TunePageProps = {}) {
   const coverage = useMemo(() => {
     if (!table || table.def.dims !== '3D' || logs.length === 0) return undefined;
     const counts = table.y.values.map(() => table.x.values.map(() => 0));
-    for (const { log, health } of logs) {
+    for (const { log, health, loadScale: scale } of inputs) {
       const binned = binLog(log, {
         xAxis: table.x.values,
         yAxis: table.y.values,
@@ -226,7 +234,7 @@ export function TunePage({ onOpenTable }: TunePageProps = {}) {
         yChannel: 'RPM',
         collect: [],
         filter: DEFAULT_FILTER,
-        xScale: loadScale.factor,
+        xScale: scale,
         ignoreCoolant: health.get('Cooltemp')?.status !== 'ok',
       });
       for (let r = 0; r < counts.length; r++) {
@@ -234,7 +242,7 @@ export function TunePage({ onOpenTable }: TunePageProps = {}) {
       }
     }
     return counts;
-  }, [table, logs, loadScale]);
+  }, [table, inputs]);
 
   const applySuggestions = (onlyConfident: boolean) => {
     if (!table) return;
@@ -374,10 +382,20 @@ export function TunePage({ onOpenTable }: TunePageProps = {}) {
           </div>
         ) : (
           <>
-            {loadScale.factor !== 1 && (
+            {rescaled.length > 0 && (
               <div className="notice warn">
                 <strong>Load rescaled to match the ROM</strong>
-                {loadScale.message}
+                {logs.length > 1 ? (
+                  <ul>
+                    {logs.map(({ log }) => (
+                      <li key={log.id}>
+                        {log.name}: ×{scales.byLog.get(log.id)?.factor ?? 1}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  rescaled[0].message
+                )}
               </div>
             )}
 

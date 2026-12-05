@@ -32,6 +32,8 @@ import type { CellSuggestion, Recommendation } from './types';
 export interface OverrunLogInput {
   log: LogFile;
   health: Map<string, ChannelHealth>;
+  /** This log's own load scale, when it differs from options.loadScale. */
+  loadScale?: number;
 }
 
 export interface OverrunOptions {
@@ -237,7 +239,7 @@ export function recommendOverrunAfr(
   const loadAxis = table.x.values;
 
   let merged: CellStats[][] | null = null;
-  for (const { log, health } of inputs) {
+  for (const { log, health, loadScale } of inputs) {
     const binned = binLog(log, {
       xAxis: loadAxis,
       yAxis: rpmAxis,
@@ -246,7 +248,7 @@ export function recommendOverrunAfr(
       collect: [],
       filter: OVERRUN_FILTER,
       ignoreCoolant: health.get('Cooltemp')?.status !== 'ok',
-      xScale: options.loadScale ?? 1,
+      xScale: loadScale ?? options.loadScale ?? 1,
     });
     merged = merged
       ? merged.map((row, r) => row.map((cell, c) => mergeCells(cell, binned.cells[r][c])))

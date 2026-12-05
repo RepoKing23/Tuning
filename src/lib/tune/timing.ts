@@ -3,7 +3,7 @@ import type { LogFile } from '../log/types';
 import { clampAndQuantise } from '../rom/readTable';
 import type { TableData } from '../rom/readTable';
 import { binLog, DEFAULT_FILTER, iqr, median, OVERRUN_FILTER } from './binning';
-import type { CellStats } from './binning';
+import type { CellStats, SampleFilter } from './binning';
 import {
   advanceCeiling, inWindow, KNOCK_PER_DEGREE, MIN_SAMPLES, PROFILES, SATURATION_SAMPLES,
 } from './profiles';
@@ -14,7 +14,33 @@ import type { CellSuggestion, Recommendation } from './types';
 export interface TimingLogInput {
   log: LogFile;
   health: Map<string, ChannelHealth>;
+  /** This log's own load scale, when it differs from options.loadScale. */
+  loadScale?: number;
 }
+
+/**
+ * Every running sample, for counting knock.
+ *
+ * The steady-state filter exists to keep transients out of averages, but knock
+ * is not an average: it happens most during exactly the rpm climbs that filter
+ * rejects. Counting knock only on filtered samples let a cell that knocked
+ * through every pull look clean, and then get advance.
+ */
+const KNOCK_FILTER: SampleFilter = {
+  ...DEFAULT_FILTER,
+  maxRpmRate: Infinity,
+  maxTpsRate: Infinity,
+  settleSamples: 0,
+  excludeOverrun: false,
+  minCoolant: -Infinity,
+};
+
+/**
+ * A full-throttle pull is an rpm transient by definition, so the steady-state
+ * rpm-rate limit would discard every WOT sample. Throttle movement is still
+ * rejected: tip-in is what that filter is really for.
+ */
+const POWER_FILTER: SampleFilter = { ...DEFAULT_FILTER, maxRpmRate: Infinity };
 
 export interface TimingOptions {
   profile: ProfileId;
@@ -99,11 +125,28 @@ export function recommendTiming(
   }
 
   // Overrun profiles need the samples the normal filter throws away.
-  const filter = profile.overrun ? OVERRUN_FILTER : DEFAULT_FILTER;
+  const filter = profile.overrun
+    ? OVERRUN_FILTER
+    : profile.id === 'power' ? POWER_FILTER : DEFAULT_FILTER;
 
   let merged: CellStats[][] | null = null;
+  const knockGrid: number[][] = rpmAxis.map(() => loadAxis.map(() => 0));
   let totalUsed = 0;
-  for (const { log, health } of inputs) {
+  for (const { log, health, loadScale } of inputs) {
+    const xScale = loadScale ?? options.loadScale ?? 1;
+    const knockBins = binLog(log, {
+      xAxis: loadAxis,
+      yAxis: rpmAxis,
+      xChannel: 'Load',
+      yChannel: 'RPM',
+      collect: [],
+      filter: KNOCK_FILTER,
+      timeRange: options.timeRange,
+      ignoreCoolant: true,
+      xScale,
+    });
+    knockBins.cells.forEach((row, r) => row.forEach((cell, c) => { knockGrid[r][c] += cell.knock; }));
+
     const binned = binLog(log, {
       xAxis: loadAxis,
       yAxis: rpmAxis,
@@ -113,7 +156,7 @@ export function recommendTiming(
       filter,
       timeRange: options.timeRange,
       ignoreCoolant: health.get('Cooltemp')?.status !== 'ok',
-      xScale: options.loadScale ?? 1,
+      xScale,
     });
     totalUsed += binned.used;
     merged = merged
@@ -143,10 +186,21 @@ export function recommendTiming(
   let knockCells = 0;
   let ceilingHits = 0;
   let confirmedOverrun = 0;
+  let neighbourHeld = 0;
+
+  /** Knock anywhere in the 3×3 block around a cell. */
+  const knockNear = (r: number, c: number): boolean => {
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if ((knockGrid[r + dr]?.[c + dc] ?? 0) > 0) return true;
+      }
+    }
+    return false;
+  };
 
   for (let r = 0; r < rpmAxis.length; r++) {
     for (let c = 0; c < loadAxis.length; c++) {
-      const cell = merged[r][c];
+      const cell = { ...merged[r][c], knock: knockGrid[r][c] };
       const rpm = rpmAxis[r];
       const load = loadAxis[c];
       const current = table.values[r][c];
@@ -157,8 +211,9 @@ export function recommendTiming(
       let delta = 0;
       let reason = '';
 
-      // Knock evidence outranks everything, in every profile.
-      if (cell.knock > 0 && cell.n >= options.minSamples) {
+      // Knock evidence outranks everything, in every profile, and needs no
+      // sample count: one real knock is reason enough to take timing out.
+      if (cell.knock > 0) {
         knockCells++;
         const degrees = Math.min(profile.maxKnockRetard, Math.ceil(cell.knock / KNOCK_PER_DEGREE));
         delta = -degrees;
@@ -201,6 +256,9 @@ export function recommendTiming(
         // The advance path is a correction, so it does need evidence.
         if (cell.n === 0) continue;
         if (cell.n < options.minSamples) { starved++; continue; }
+        // The ECU interpolates between cells, so advance next to a cell that
+        // knocked is partly advance in the knocking cell.
+        if (knockNear(r, c)) { neighbourHeld++; skipped++; continue; }
 
         const step = profile.maxAdvance * profile.aggression * options.intensity * confidence;
         const rounded = Math.round(step);
@@ -248,6 +306,12 @@ export function recommendTiming(
     notes.push(
       `${knockCells} cell(s) recorded knock and were retarded regardless of the selected ` +
         'profile. Re-log and confirm the knock is gone before advancing anything else.',
+    );
+  }
+  if (neighbourHeld > 0) {
+    notes.push(
+      `${neighbourHeld} cell(s) were not advanced because a neighbouring cell knocked. The ECU ` +
+        'blends neighbouring cells, so advance there leaks into the knocking cell.',
     );
   }
   if (ceilingHits > 0) {

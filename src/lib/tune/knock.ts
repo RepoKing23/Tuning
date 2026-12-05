@@ -58,6 +58,8 @@ export interface KnockAnalysis {
 export interface KnockLogInput {
   log: LogFile;
   health: Map<string, ChannelHealth>;
+  /** This log's own load scale, when it differs from options.loadScale. */
+  loadScale?: number;
 }
 
 export interface KnockOptions {
@@ -108,7 +110,8 @@ function thresholdAt(table: TableData | null | undefined, rpm: number): number {
 /** Raw events, before any judgement is made about them. */
 function extractEvents(inputs: KnockLogInput[], loadScale: number): Omit<KnockEvent, 'verdict' | 'reasons'>[] {
   const out: Omit<KnockEvent, 'verdict' | 'reasons'>[] = [];
-  for (const { log } of inputs) {
+  for (const { log, loadScale: own } of inputs) {
+    const scale = own ?? loadScale;
     const knock = log.byName.get('KnockSum');
     if (!knock) continue;
     const change = log.byName.get('Knock_change');
@@ -128,7 +131,7 @@ function extractEvents(inputs: KnockLogInput[], loadScale: number): Omit<KnockEv
         counts: cur - prev,
         intensity: change ? change.values[i] : NaN,
         rpm: rpm ? rpm.values[i] : NaN,
-        load: load ? load.values[i] * loadScale : NaN,
+        load: load ? load.values[i] * scale : NaN,
         tps: tps ? tps.values[i] : NaN,
         timing: timing ? timing.values[i] : NaN,
         coolant: ect ? ect.values[i] : NaN,

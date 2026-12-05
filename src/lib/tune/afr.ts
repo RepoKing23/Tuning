@@ -3,7 +3,7 @@ import type { ChannelHealth } from '../log/channelHealth';
 import type { LogFile } from '../log/types';
 import { clampAndQuantise } from '../rom/readTable';
 import type { TableData } from '../rom/readTable';
-import { isOverrunAt, median, nearestIndex } from './binning';
+import { isOverrunAt, median, nearestIndex, rateAt, valueAtTime, WIDEBAND_LAG_S } from './binning';
 import { CLOSED_LOOP_TARGET_AFR } from './maf';
 import { MIN_SAMPLES, SATURATION_SAMPLES } from './profiles';
 import { blocked } from './types';
@@ -56,6 +56,8 @@ export interface AfrAnalysis {
 export interface AfrLogInput {
   log: LogFile;
   health: Map<string, ChannelHealth>;
+  /** This log's own load scale, when it differs from options.loadScale. */
+  loadScale?: number;
 }
 
 export interface AfrOptions {
@@ -70,6 +72,8 @@ export interface AfrOptions {
    * corrected value is worked out.
    */
   injectorTable?: TableData | null;
+  /** Wideband transport delay to undo, seconds. See WIDEBAND_LAG_S. */
+  wbLagSeconds?: number;
 }
 
 export const DEFAULT_AFR_OPTIONS: AfrOptions = {
@@ -79,6 +83,12 @@ export const DEFAULT_AFR_OPTIONS: AfrOptions = {
 
 /** Error beyond this is enrichment transients or a sensor artefact. */
 const MAX_CREDIBLE_ERROR_PCT = 40;
+/** Throttle moving faster than this is tip-in, where accel enrichment and wall wetting dominate. */
+const MAX_TPS_RATE = 40;
+const SETTLE_SAMPLES = 2;
+/** Below this coolant temperature warm-up enrichment and cold walls distort fuelling. */
+const MIN_COOLANT = 70;
+
 /** Below this the cause is noise, not a finding worth naming. */
 const NEGLIGIBLE_PCT = 0.5;
 
@@ -101,21 +111,28 @@ function looksLikeNarrowband(samples: Sample[], rich: number[]): boolean {
   return settled / rich.length < 0.05 && samples.length > 100;
 }
 
-function collect(inputs: AfrLogInput[], loadScale = 1) {
+function collect(inputs: AfrLogInput[], loadScale = 1, lag = WIDEBAND_LAG_S) {
   const open: Sample[] = [];
   const closed: number[] = [];
   const richReadings: number[] = [];
   let railed = 0;
   let rejected = 0;
   let overrun = 0;
+  let transient = 0;
+  let cold = 0;
 
-  for (const { log } of inputs) {
+  for (const { log, health, loadScale: own } of inputs) {
+    const scale = own ?? loadScale;
     const wb = log.byName.get('WideBandAF');
     const target = log.byName.get('Target_AFR');
     const maf = log.byName.get('MAF_Voltage');
     const rpm = log.byName.get('RPM');
     const load = log.byName.get('Load');
+    const tps = log.byName.get('TPS');
+    const ect = health.get('Cooltemp')?.status === 'ok' ? log.byName.get('Cooltemp') : undefined;
     if (!wb || !target) continue;
+    const plausibleAfr = (v: number) => isPlausible('WideBandAF', v);
+    let settleUntil = -1;
 
     for (let i = 0; i < log.rowCount; i++) {
       // A lift-off is not fuelling evidence: the injectors are cut or ramping,
@@ -123,7 +140,22 @@ function collect(inputs: AfrLogInput[], loadScale = 1) {
       // lands in the low-load column and drags that cell's fuel either way.
       if (isOverrunAt(log, i)) { overrun++; continue; }
 
-      const measured = wb.values[i];
+      // Tip-in: accel enrichment and fuel film on the port walls, not the map.
+      // Tracked on every row so the settle window is right, but only applied
+      // to open loop below — closed loop is reported, never tuned on.
+      let inTransient = false;
+      if (tps && Math.abs(rateAt(tps.values, log.time, i)) > MAX_TPS_RATE) {
+        settleUntil = i + SETTLE_SAMPLES;
+        inTransient = true;
+      } else if (i <= settleUntil) {
+        inTransient = true;
+      }
+
+      // The exhaust reaching the sensor now was burned a moment ago, at the
+      // rpm and load of this row.
+      const measured = lag > 0
+        ? valueAtTime(wb.values, log.time, log.time[i] + lag, plausibleAfr)
+        : wb.values[i];
       const want = target.values[i];
       if (!isPlausible('WideBandAF', measured) || !isPlausible('Target_AFR', want) || want <= 0) {
         railed++;
@@ -137,15 +169,17 @@ function collect(inputs: AfrLogInput[], loadScale = 1) {
       if (Math.abs(errorPct) > MAX_CREDIBLE_ERROR_PCT) { rejected++; continue; }
 
       if (want >= CLOSED_LOOP_TARGET_AFR) { closed.push(errorPct); continue; }
+      if (inTransient) { transient++; continue; }
+      if (ect && !Number.isNaN(ect.values[i]) && ect.values[i] < MIN_COOLANT) { cold++; continue; }
 
       const v = maf ? maf.values[i] : NaN;
       const r = rpm ? rpm.values[i] : NaN;
       const l = load ? load.values[i] : NaN;
       if (Number.isNaN(v) || Number.isNaN(r) || Number.isNaN(l)) { rejected++; continue; }
-      open.push({ errorPct, volts: v, rpm: r, load: l * loadScale });
+      open.push({ errorPct, volts: v, rpm: r, load: l * scale });
     }
   }
-  return { open, closed, richReadings, railed, rejected, overrun };
+  return { open, closed, richReadings, railed, rejected, overrun, transient, cold };
 }
 
 /**
@@ -169,7 +203,9 @@ export function analyseAfr(
 
   if (inputs.length === 0) return { ...blocked('No logs selected.'), ...empty };
 
-  const { open, closed, richReadings, railed, rejected, overrun } = collect(inputs, options.loadScale ?? 1);
+  const { open, closed, richReadings, railed, rejected, overrun, transient, cold } = collect(
+    inputs, options.loadScale ?? 1, options.wbLagSeconds ?? WIDEBAND_LAG_S,
+  );
   const notes: string[] = [];
 
   if (open.length === 0 && closed.length === 0) {
@@ -352,6 +388,17 @@ export function analyseAfr(
       `readings, ${overrun.toLocaleString()} closed-throttle overrun samples and ` +
       `${rejected.toLocaleString()} implausible or incomplete samples dropped.`,
   );
+  if (transient + cold > 0) {
+    notes.push(
+      `${transient.toLocaleString()} tip-in samples (throttle moving) and ${cold.toLocaleString()} ` +
+        'cold-engine samples were also left out: accel and warm-up enrichment are separate ' +
+        'tables, and correcting the fuel map for them would make the warm steady state wrong.',
+    );
+  }
+  notes.push(
+    `Wideband readings were shifted back ${((options.wbLagSeconds ?? WIDEBAND_LAG_S) * 1000).toFixed(0)} ms ` +
+      'to line up with the rpm and load that produced them.',
+  );
   notes.push(
     `Open-loop data reaches ${maxLoad.toFixed(0)} Ev% load. Nothing above that has been ` +
       'measured, so this says nothing about fuelling there — that needs a log with pulls to ' +
@@ -392,7 +439,7 @@ export function recommendFuelMap(
     return blocked(analysis.message, analysis.notes);
   }
 
-  const { open } = collect(inputs, options.loadScale ?? 1);
+  const { open } = collect(inputs, options.loadScale ?? 1, options.wbLagSeconds ?? WIDEBAND_LAG_S);
   const voltAxis = mafTables.flatMap((t) => t.y.values).sort((a, b) => a - b);
 
   // Rebuild the airflow component so the same subtraction is applied here as in
