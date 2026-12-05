@@ -10,7 +10,7 @@ never uploaded anywhere.
 ```bash
 npm install
 npm run dev      # http://localhost:5173
-npm test         # 117 tests against the real sample files
+npm test         # 119 tests against the real sample files
 npm run build    # static site in dist/
 ```
 
@@ -216,12 +216,18 @@ the ECU interpolates, the wideband shifted back by its transport delay (adjustab
   what was measured: knock, lean, richer than best power, the ECU running well
   under the map (knock control or IAT/cam corrections taking timing away), or
   knock-free headroom below the safety ceiling. Safety problems rank first.
-- **Step 1 · WOT AFR targets** — moves WOT targets toward best-power mixture
+- **Step 1 · Ignition timing** — retards the spark cells where real knock was
+  logged during pulls (phantom knock, as judged by the knock assistant, is
+  ignored), and offers a +1° *test step* in knock-free cells that are not next to
+  a knocking cell, not lean, and not already being pulled by the ECU. Knock retard
+  can be applied on its own. Warns when Octane is not logged, since the ECU
+  blends the High and Low Octane maps by its octane learning.
+- **Step 2 · WOT AFR targets** — moves WOT targets toward best-power mixture
   (12.6 by default, adjustable) by at most 0.2 AFR a pass. Only where the
   measured AFR already tracks the commanded target, the intake air is not hot,
   and the cell did not knock; a knocking cell is made richer instead. Never
   leaner than 13.0. Applied to every copy of the warm AFR map.
-- **Step 2 · Timing sweep** — mark baseline pulls on the current tune and test
+- **Step 3 · Timing sweep** — mark baseline pulls on the current tune and test
   pulls after adding a degree. The dyno compares torque band by band against the
   run-to-run noise measured from repeated baseline pulls: bands still gaining get
   another degree, bands at MBT give the degree back (knock margin for free), and
@@ -288,7 +294,7 @@ src/lib/ai/      optional Claude explanation layer
 src/components/  viewer, table and tuning UI
 src/pages/       the four tabs
 samples/         the ROM, definition and logs the tests run against
-tests/           117 tests, against those real files and synthetic pulls
+tests/           119 tests, against those real files and synthetic pulls
 ```
 
 ## Notes on the defaults

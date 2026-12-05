@@ -14,12 +14,15 @@ import { toHp, toLbFt } from '../lib/dyno/dyno';
 import { WIDEBAND_LAG_S } from '../lib/tune/binning';
 import {
   compareTimingSweep, DEFAULT_OPPORTUNITY_OPTIONS, DEFAULT_SWEEP_OPTIONS, DEFAULT_WOT_AFR_OPTIONS,
-  DEFAULT_WOT_OPTIONS, extractWotPulls, powerOpportunities, recommendWotAfr,
+  DEFAULT_WOT_OPTIONS, DEFAULT_WOT_TIMING_OPTIONS, extractWotPulls, powerOpportunities,
+  recommendWotAfr, recommendWotTiming,
 } from '../lib/tune/wot';
+import { analyseKnock } from '../lib/tune/knock';
 import type { SweepVerdict, WotPull } from '../lib/tune/wot';
 import type { Recommendation } from '../lib/tune/types';
 
 const AFR_MAP = 'AFR Map warm';
+const KNOCK_THRESHOLD = 'Knock Control, Active Load Threshold';
 
 const VERDICT_BADGE: Record<SweepVerdict, { cls: string; label: string }> = {
   gaining: { cls: 'ok', label: 'gaining' },
@@ -80,11 +83,33 @@ export function PowerPage({ onOpenTable }: PowerPageProps = {}) {
     [logs, afrTables],
   );
 
+  const inputs = useMemo(
+    () => logs.map(({ log, health }) => ({ log, health, loadScale: scales.byLog.get(log.id)?.factor })),
+    [logs, scales],
+  );
   const wot = useMemo(() => extractWotPulls(
-    logs.map(({ log, health }) => ({ log, health, loadScale: scales.byLog.get(log.id)?.factor })),
-    { ...DEFAULT_WOT_OPTIONS, wbLagSeconds: lag },
-    { vehicle: getVehicle() },
-  ), [logs, scales, lag]);
+    inputs, { ...DEFAULT_WOT_OPTIONS, wbLagSeconds: lag }, { vehicle: getVehicle() },
+  ), [inputs, lag]);
+
+  /** Knock events the knock assistant judged to be sensor noise. */
+  const phantom = useMemo(() => {
+    const a = analyseKnock(inputs, {
+      loadScale: scales.combined.factor,
+      activeLoadThreshold: tableByName(KNOCK_THRESHOLD),
+      maxRetardDeg: 6,
+    });
+    return new Set(a.events.filter((e) => e.verdict === 'phantom').map((e) => `${e.logName}@${e.time}`));
+  }, [inputs, scales, tableByName]);
+
+  const wotTiming = useMemo(
+    () => (spark ? recommendWotTiming(wot.pulls, spark, logs.map((l) => l.log), {
+      ...DEFAULT_WOT_TIMING_OPTIONS,
+      minWeight,
+      isPhantom: (logName, t) => phantom.has(`${logName}@${t}`),
+    }) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [wot, spark, phantom, minWeight],
+  );
 
   const opportunities = useMemo(
     () => (spark ? powerOpportunities(wot.pulls, spark, {
@@ -120,9 +145,12 @@ export function PowerPage({ onOpenTable }: PowerPageProps = {}) {
     setTestIds((t) => (role === 'test' ? [...t.filter((x) => x !== id), id] : t.filter((x) => x !== id)));
   };
 
-  const apply = (tables: TableData[], rec: Recommendation, onlyConfident: boolean) => {
+  const apply = (
+    tables: TableData[], rec: Recommendation, onlyConfident: boolean, only?: Set<string>,
+  ) => {
     for (const t of tables) {
       for (const [key, s] of rec.suggestions) {
+        if (only && !only.has(key)) continue;
         if (onlyConfident && s.confidence < 0.5) continue;
         const [r, c] = key.split(',').map(Number);
         project.setEdit(t.def.id, r, c, s.value);
@@ -285,6 +313,57 @@ export function PowerPage({ onOpenTable }: PowerPageProps = {}) {
               </div>
             )}
 
+            {wotTiming && spark && (() => {
+              const edits = project.edits[spark.def.id] ?? {};
+              return (
+                <div className="panel">
+                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+                    <div>
+                      <h2 style={{ margin: 0 }}>Step 1 · Ignition timing</h2>
+                      <div className="muted small mono">
+                        {spark.def.name} · {wotTiming.retardKeys.size} knock retard ·{' '}
+                        {wotTiming.suggestions.size - wotTiming.retardKeys.size} test advance
+                      </div>
+                    </div>
+                    <div className="row">
+                      <button
+                        className={wotTiming.retardKeys.size ? 'primary' : ''}
+                        onClick={() => apply([spark], wotTiming, false, wotTiming.retardKeys)}
+                        disabled={!wotTiming.retardKeys.size}
+                      >
+                        Apply knock retard only
+                      </button>
+                      <button
+                        onClick={() => apply([spark], wotTiming, false)}
+                        disabled={!wotTiming.suggestions.size}
+                        title={wotTiming.retardKeys.size ? 'Retard and test advance together' : undefined}
+                      >
+                        Apply all
+                      </button>
+                      <button onClick={() => onOpenTable?.(spark.def.name)}>Open in ROM Tables</button>
+                      <CopyOut table={spark} edits={edits} suggestions={wotTiming.suggestions} showSuggestions />
+                    </div>
+                  </div>
+                  <div className={`notice ${wotTiming.retardKeys.size ? 'warn' : 'good'}`}>
+                    {wotTiming.message}
+                    {wotTiming.notes.length > 0 && <ul>{wotTiming.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+                  </div>
+                  <TableGrid
+                    table={spark}
+                    edits={edits}
+                    suggestions={wotTiming.suggestions}
+                    showSuggestions
+                    onEdit={(r, c, v) => project.setEdit(spark.def.id, r, c, v)}
+                  />
+                  <div className="muted small" style={{ marginTop: 6 }}>
+                    Retard where real knock was logged is a correction. Advance is a +1° test step
+                    in knock-free cells only — it is not assumed to make power. Flash it, do the
+                    same pulls again, and let Step 3 measure whether each degree earned its place.
+                  </div>
+                </div>
+              );
+            })()}
+
             {wotAfr && afrTables[0] && (() => {
               const afr = afrTables[0];
               const edits = project.edits[afr.def.id] ?? {};
@@ -292,7 +371,7 @@ export function PowerPage({ onOpenTable }: PowerPageProps = {}) {
                 <div className="panel">
                   <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
                     <div>
-                      <h2 style={{ margin: 0 }}>Step 1 · WOT AFR targets</h2>
+                      <h2 style={{ margin: 0 }}>Step 2 · WOT AFR targets</h2>
                       <div className="muted small mono">
                         {afr.def.name} · {wotAfr.suggestions.size} suggested
                         {afrTables.length > 1 ? ` · applied to all ${afrTables.length} copies` : ''}
@@ -317,8 +396,8 @@ export function PowerPage({ onOpenTable }: PowerPageProps = {}) {
                     onEdit={(r, c, v) => afrTables.forEach((t) => project.setEdit(t.def.id, r, c, v))}
                   />
                   <div className="muted small" style={{ marginTop: 6 }}>
-                    Lower is richer. Fuel comes before timing: a leaner mixture burns faster, so
-                    the best timing moves once AFR changes.
+                    Lower is richer. A leaner mixture burns faster, so best timing moves once AFR
+                    changes: after leaning WOT, re-check timing with Step 3.
                   </div>
                 </div>
               );
@@ -326,10 +405,10 @@ export function PowerPage({ onOpenTable }: PowerPageProps = {}) {
 
             {spark && (
               <div className="panel">
-                <h2>Step 2 · Timing sweep, checked on the dyno</h2>
+                <h2>Step 3 · Confirm timing on the dyno</h2>
                 <ol className="small muted" style={{ margin: '0 0 10px 18px', padding: 0 }}>
                   <li>Do two or three pulls on your current tune, same gear and road. Mark them <strong>Baseline</strong>.</li>
-                  <li>Add 1° to the WOT cells you want to test (the headroom cells above), flash, and do the same pulls. Mark them <strong>Test</strong>.</li>
+                  <li>Apply the +1° test step from Step 1 (or your own change), flash, and do the same pulls. Mark them <strong>Test</strong>.</li>
                   <li>The assistant compares torque band by band: keep the degree where it made torque, give it back where it did not.</li>
                   <li>Load the new ROM and repeat until every band is at MBT or the safety ceiling.</li>
                 </ol>

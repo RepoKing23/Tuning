@@ -243,3 +243,32 @@ describe('timing recommender safety fixes', () => {
     expect(advanceCeiling(100)).toBeGreaterThan(stockMax);
   });
 });
+
+describe('WOT ignition timing', () => {
+  it('retards knocking cells and only test-advances clean cells away from knock', async () => {
+    const { recommendWotTiming } = await import('../src/lib/tune/wot');
+    const rec = recommendWotTiming(real.pulls, spark, logs);
+    const cells = binWot(real.pulls, spark.x.values, spark.y.values);
+    expect(rec.retardKeys.size).toBeGreaterThan(0);
+    for (const [key, s] of rec.suggestions) {
+      const [r, c] = key.split(',').map(Number);
+      if (rec.retardKeys.has(key)) { expect(s.delta).toBeLessThan(0); continue; }
+      expect(s.delta).toBe(1);
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        expect(cells[r + dr]?.[c + dc]?.knock ?? 0).toBe(0);
+      }
+    }
+    // Octane is an empty column in these logs, and that is reported.
+    expect(rec.notes.join(' ')).toMatch(/Octane is not logged/);
+    console.log(rec.message);
+  });
+
+  it('ignores knock the knock assistant judged phantom', async () => {
+    const { recommendWotTiming } = await import('../src/lib/tune/wot');
+    const rec = recommendWotTiming(real.pulls, spark, logs, {
+      ...(await import('../src/lib/tune/wot')).DEFAULT_WOT_TIMING_OPTIONS,
+      isPhantom: () => true,
+    });
+    expect(rec.retardKeys.size).toBe(0);
+  });
+});

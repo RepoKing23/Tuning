@@ -862,3 +862,195 @@ export function compareTimingSweep(
     },
   };
 }
+
+// --- WOT ignition timing ------------------------------------------------------
+
+export interface WotTimingOptions {
+  /** Knock counts per degree retarded. */
+  knockPerDegree: number;
+  /** Largest retard of one cell in one pass. */
+  maxRetardDeg: number;
+  /** Test step added to knock-free headroom cells. */
+  advanceStepDeg: number;
+  /** Do not advance where the mixture was leaner than this. */
+  leanLimitAfr: number;
+  minWeight: number;
+  /**
+   * Knock events the knock assistant judged phantom (sensor noise), keyed by
+   * log name and time. Pulling timing for noise costs power and fixes nothing.
+   */
+  isPhantom?: (logName: string, t: number) => boolean;
+}
+
+export const DEFAULT_WOT_TIMING_OPTIONS: WotTimingOptions = {
+  knockPerDegree: 3,
+  maxRetardDeg: 4,
+  advanceStepDeg: 1,
+  leanLimitAfr: 13.2,
+  minWeight: 1.0,
+};
+
+export interface WotTimingResult extends Recommendation {
+  /** Keys of the suggestions that are knock retard, so they can be applied alone. */
+  retardKeys: Set<string>;
+  /** Median logged Octane during pulls, NaN when not logged. */
+  octane: number;
+}
+
+/**
+ * Spark map changes for the cells the WOT pulls ran through.
+ *
+ * Two kinds, and they are not equals. Retard where real knock was logged is a
+ * correction, backed by evidence, and comes first. Advance in knock-free
+ * headroom cells is a *test step*: it does not claim the degree makes power,
+ * only that it is safe to try — the timing sweep then measures whether it did,
+ * and gives it back if not.
+ */
+export function recommendWotTiming(
+  pulls: WotPull[],
+  spark: TableData,
+  logs: LogFile[],
+  options: WotTimingOptions = DEFAULT_WOT_TIMING_OPTIONS,
+): WotTimingResult {
+  const empty = { retardKeys: new Set<string>(), octane: NaN };
+  if (pulls.length === 0) return { ...blocked('No WOT pulls found.'), ...empty };
+  if (spark.def.dims !== '3D') return { ...blocked(`${spark.def.name} is not a 3D spark map.`), ...empty };
+
+  // Drop phantom knock before binning, so noise neither retards a cell nor
+  // blocks its neighbours from advancing.
+  let phantomDropped = 0;
+  const cleaned = pulls.map((p) => ({
+    ...p,
+    samples: p.samples.map((s) => {
+      if (s.knock > 0 && options.isPhantom?.(p.logName, s.t)) {
+        phantomDropped += s.knock;
+        return { ...s, knock: 0 };
+      }
+      return s;
+    }),
+  }));
+
+  const cells = binWot(cleaned, spark.x.values, spark.y.values);
+  const knockNear = (r: number, c: number) => {
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) if ((cells[r + dr]?.[c + dc]?.knock ?? 0) > 0) return true;
+    }
+    return false;
+  };
+
+  const suggestions = new Map<string, CellSuggestion>();
+  const retardKeys = new Set<string>();
+  let starved = 0, skipped = 0, pulling = 0, lean = 0, nearKnock = 0, ceilingHits = 0;
+
+  for (let r = 0; r < spark.ny; r++) {
+    for (let c = 0; c < spark.nx; c++) {
+      const cell = cells[r][c];
+      if (cell.weight <= 0) continue;
+      const current = spark.values[r][c];
+      const load = spark.x.values[c];
+      const key = `${r},${c}`;
+
+      if (cell.knock > 0) {
+        // Knock needs no sample count: one real event is reason enough.
+        const deg = Math.min(options.maxRetardDeg, Math.max(1, Math.ceil(cell.knock / options.knockPerDegree)));
+        const value = clampAndQuantise(spark.scaling, current - deg, spark.values);
+        if (value === current) continue;
+        suggestions.set(key, {
+          value, delta: value - current, confidence: 0.9,
+          samples: Math.round(cell.weight), knock: cell.knock,
+          reason: `${cell.knock} knock count(s) during full-throttle pulls here — pulling ${deg}°. ` +
+            'Re-log and confirm it is gone before advancing anything nearby.',
+        });
+        retardKeys.add(key);
+        continue;
+      }
+
+      if (cell.weight < options.minWeight) { starved++; continue; }
+      if (knockNear(r, c)) { nearKnock++; continue; }
+      if (Number.isFinite(cell.afr) && cell.afr > options.leanLimitAfr) { lean++; continue; }
+      // The ECU already runs less than the map here; more map timing would be
+      // taken away by the same correction.
+      if (Number.isFinite(cell.timing) && current - cell.timing > 2.5) { pulling++; continue; }
+
+      const ceiling = advanceCeiling(load);
+      const target = Math.min(current + options.advanceStepDeg, Math.floor(ceiling));
+      if (target <= current) { ceilingHits++; continue; }
+      const value = clampAndQuantise(spark.scaling, target, spark.values);
+      if (value === current) { skipped++; continue; }
+      suggestions.set(key, {
+        value, delta: value - current, confidence: Math.min(1, cell.weight / 4),
+        samples: Math.round(cell.weight), knock: 0,
+        reason: `knock-free across ${cell.weight.toFixed(1)} samples' worth of pulls, AFR ` +
+          `${Number.isFinite(cell.afr) ? cell.afr.toFixed(1) : 'not logged'}, ${(ceiling - current).toFixed(0)}° ` +
+          `below the safety ceiling — test step of +${value - current}°. Confirm on the dyno (timing ` +
+          'sweep): keep it only if torque went up.',
+      });
+    }
+  }
+
+  // Octane learning decides how much of this map the ECU actually uses.
+  const octaneVals = logs.flatMap((log) => {
+    const ch = log.byName.get('Octane');
+    if (!ch || ch.n === 0) return [];
+    return pulls.filter((p) => p.logId === log.id).flatMap((p) =>
+      p.samples.map((s) => valueAtTime(ch.values, log.time, s.t)).filter(Number.isFinite),
+    );
+  });
+  const octane = octaneVals.length ? median(octaneVals) : NaN;
+
+  const notes: string[] = [];
+  if (retardKeys.size > 0) {
+    notes.push(
+      `${retardKeys.size} cell(s) knocked and are retarded. Apply those first ("knock retard only"), ` +
+        'flash and re-log. Advancing anything while the engine is knocking risks the engine for ' +
+        'power you cannot keep.',
+    );
+  }
+  if (phantomDropped > 0) {
+    notes.push(
+      `${phantomDropped} knock count(s) were judged phantom by the knock assistant (sensor noise, ` +
+        'not combustion) and ignored here. Fix those in the knock-sensitivity tables, not with timing.',
+    );
+  }
+  if (nearKnock > 0) {
+    notes.push(`${nearKnock} cell(s) next to a knocking cell were not advanced: the ECU blends neighbouring cells.`);
+  }
+  if (pulling > 0) {
+    notes.push(
+      `${pulling} cell(s) ran more than 2.5° under the map, so the ECU is already taking timing away ` +
+        '(knock control, octane learning, IAT or cam corrections). Adding map timing there would be ' +
+        'removed again — find the cause first.',
+    );
+  }
+  if (lean > 0) notes.push(`${lean} cell(s) were leaner than ${options.leanLimitAfr} AFR and were not advanced: fix fuelling first.`);
+  if (ceilingHits > 0) notes.push(`${ceilingHits} cell(s) are already at the safety ceiling.`);
+  if (starved > 0) notes.push(`${starved} cell(s) were touched by a pull but not enough to judge.`);
+  if (!Number.isFinite(octane)) {
+    notes.push(
+      'Octane is not logged (or is empty). The 4B11 blends the High and Low Octane spark maps by ' +
+        'its octane learning, and knock pulls it toward the low map — so edits to the high map ' +
+        'only fully apply at 100%. Add the Octane request to your EvoScan profile.',
+    );
+  } else if (octane < 95) {
+    notes.push(
+      `Octane learning sat at ${octane.toFixed(0)}% during pulls, so the ECU was partly using the ` +
+        'Low Octane Spark Map. Fix the knock first and let it return to 100%, or the high-map ' +
+        'changes will be partly ignored.',
+    );
+  }
+
+  const advances = suggestions.size - retardKeys.size;
+  return {
+    status: 'ok',
+    message: suggestions.size
+      ? `${retardKeys.size} cell(s) to retard for knock, ${advances} knock-free cell(s) with a +` +
+        `${options.advanceStepDeg}° test step.`
+      : 'No timing change follows from these pulls.',
+    suggestions,
+    notes,
+    skipped,
+    starved,
+    retardKeys,
+    octane,
+  };
+}
