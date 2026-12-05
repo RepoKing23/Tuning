@@ -170,9 +170,11 @@ export function recommendMaf(
           closedLoop++;
           continue;
         }
-        // Lean of target means less fuel went in than intended, which means the
-        // MAF over-reported air. Sign matches the trim convention.
-        error = (measured / want - 1) * -100;
+        // Lean of target means less fuel went in than the air needed, which
+        // means the MAF under-reported air and its table value is too low.
+        // Positive = lean, matching the trim convention (and afr.ts), so the
+        // bin is raised by the error.
+        error = (measured / want - 1) * 100;
         // Beyond this the sample is transient enrichment or a sensor artefact,
         // not a transfer-function error.
         if (Math.abs(error) > MAX_CREDIBLE_ERROR_PCT) { rejected++; continue; }

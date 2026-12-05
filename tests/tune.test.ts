@@ -260,6 +260,22 @@ describe('MAF part voltage ranges', () => {
     expect(recommendMaf(one, part3).status).toBe('blocked');
   });
 
+  it('raises the MAF bin when the wideband reads lean of target', () => {
+    // Regression: the wideband path had its sign inverted, so a lean log
+    // lowered the airflow table and made the engine leaner still.
+    const header = 'LogEntrySeconds,RPM,Load,TPS,MAF_Voltage,WideBandAF,Target_AFR,KnockSum\n';
+    const rows = Array.from({ length: 600 }, (_, i) => {
+      const volts = (2.58 + (i % 5) * 0.01).toFixed(3);
+      const wb = (13.7 + (i % 7) * 0.02).toFixed(2); // ~10% lean of 12.5
+      return `${(i * 0.1).toFixed(3)},3500,60,60,${volts},${wb},12.5,0`;
+    });
+    const log = parseEvoScanCsv(header + rows.join('\n'), 'lean.csv');
+    const part2 = tableNamed('MAF CALIBRATION Part 2  (units)');
+    const rec = recommendMaf([{ log, health: assessChannels(log) }], part2);
+    expect(rec.suggestions.size).toBeGreaterThan(0);
+    for (const s of rec.suggestions.values()) expect(s.delta).toBeGreaterThan(0);
+  });
+
   it('has nothing to say about a voltage range the car never reached', () => {
     // Part 3 starts at 3.44 V and these logs peak at 4.04 V, so almost nothing
     // lands there. Saying so is the honest result.

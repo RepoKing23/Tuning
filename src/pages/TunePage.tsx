@@ -234,7 +234,7 @@ export function TunePage({ onOpenTable }: TunePageProps = {}) {
       }
     }
     return counts;
-  }, [table, logs]);
+  }, [table, logs, loadScale]);
 
   const applySuggestions = (onlyConfident: boolean) => {
     if (!table) return;
