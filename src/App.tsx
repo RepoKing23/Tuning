@@ -4,13 +4,15 @@ import { ViewerPage } from './pages/ViewerPage';
 import { TablesPage } from './pages/TablesPage';
 import { TunePage } from './pages/TunePage';
 import { DynoPage } from './pages/DynoPage';
+import { PowerPage } from './pages/PowerPage';
 
-type Tab = 'viewer' | 'tables' | 'tune' | 'dyno';
+type Tab = 'viewer' | 'tables' | 'tune' | 'power' | 'dyno';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'viewer', label: 'Log Viewer' },
   { id: 'tables', label: 'ROM Tables' },
   { id: 'tune', label: 'AI Tuning' },
+  { id: 'power', label: 'Power' },
   { id: 'dyno', label: 'Dyno' },
 ];
 
@@ -53,6 +55,9 @@ export default function App() {
         {tab === 'dyno' && <DynoPage />}
         {tab === 'tables' && (
           <TablesPage pendingTable={pendingTable} onConsumePending={() => setPendingTable(null)} />
+        )}
+        {tab === 'power' && (
+          <PowerPage onOpenTable={(name) => { setPendingTable(name); setTab('tables'); }} />
         )}
         {tab === 'tune' && (
           <TunePage

@@ -10,7 +10,7 @@ never uploaded anywhere.
 ```bash
 npm install
 npm run dev      # http://localhost:5173
-npm test         # 100 tests against the real sample files
+npm test         # 117 tests against the real sample files
 npm run build    # static site in dist/
 ```
 
@@ -199,6 +199,34 @@ resistance in the sidebar; drivetrain loss is used only for the crank estimate.
 Pulls overlay on shared-rpm power and torque charts. The numbers assume a flat
 road, so run the same pull both ways and compare.
 
+Pulls are weather-corrected to SAE J1349 (25 °C, 99 kPa) from the logged IAT and
+a barometric pressure you enter (a logged `Baro` channel wins), and aero drag
+uses the real air density. A pull with no usable IAT — the ECU reports -40 °C
+when the sensor has no reading — is left uncorrected and says so.
+
+### Power (assisted WOT tuning)
+
+The steady-state analyses deliberately discard full-throttle pulls: a pull is one
+long rpm transient. The Power tab works on pulls alone, treating them the way
+they need to be treated — each sample split between the surrounding cells the way
+the ECU interpolates, the wideband shifted back by its transport delay (adjustable,
+250 ms default), and knock counted on every sample.
+
+- **Where power can improve** — every spark cell the pulls ran through, judged on
+  what was measured: knock, lean, richer than best power, the ECU running well
+  under the map (knock control or IAT/cam corrections taking timing away), or
+  knock-free headroom below the safety ceiling. Safety problems rank first.
+- **Step 1 · WOT AFR targets** — moves WOT targets toward best-power mixture
+  (12.6 by default, adjustable) by at most 0.2 AFR a pass. Only where the
+  measured AFR already tracks the commanded target, the intake air is not hot,
+  and the cell did not knock; a knocking cell is made richer instead. Never
+  leaner than 13.0. Applied to every copy of the warm AFR map.
+- **Step 2 · Timing sweep** — mark baseline pulls on the current tune and test
+  pulls after adding a degree. The dyno compares torque band by band against the
+  run-to-run noise measured from repeated baseline pulls: bands still gaining get
+  another degree, bands at MBT give the degree back (knock margin for free), and
+  any band that knocked loses two.
+
 ### Optional Claude layer
 
 Off by default and not needed for anything above. Supply your own Anthropic API
@@ -260,7 +288,7 @@ src/lib/ai/      optional Claude explanation layer
 src/components/  viewer, table and tuning UI
 src/pages/       the four tabs
 samples/         the ROM, definition and logs the tests run against
-tests/           100 tests, against those real files and synthetic pulls
+tests/           117 tests, against those real files and synthetic pulls
 ```
 
 ## Notes on the defaults

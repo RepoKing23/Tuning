@@ -51,12 +51,22 @@ export interface DynoOptions {
   smoothingSeconds: number;
   /** A pull must cover at least this many rpm to be kept. */
   minRpmSpan: number;
+  /**
+   * Correct to SAE J1349 standard air (25 °C, 99 kPa dry) so pulls on a hot
+   * day and a cold one can be compared. Needs IAT in the log; without it the
+   * pull is left uncorrected and says so.
+   */
+  correction?: 'none' | 'sae';
+  /** Barometric pressure, kPa. Used when the log has no Baro channel. */
+  baroKpa?: number;
 }
 
 export const DEFAULT_DYNO_OPTIONS: DynoOptions = {
   minThrottle: null,
   smoothingSeconds: 1.0,
   minRpmSpan: 1000,
+  correction: 'sae',
+  baroKpa: 101.3,
 };
 
 export interface DynoPoint {
@@ -84,6 +94,12 @@ export interface DynoPull {
   peakPowerRpm: number;
   peakTorqueNm: number;
   peakTorqueRpm: number;
+  /** Median intake air temperature over the pull, °C. NaN when not logged. */
+  iatC: number;
+  /** Barometric pressure used, kPa. */
+  baroKpa: number;
+  /** Factor applied to power and torque. 1 when uncorrected. */
+  correctionFactor: number;
   warnings: string[];
 }
 
@@ -95,8 +111,21 @@ export interface DynoResult {
 }
 
 const G = 9.81;
-/** Sea-level air at about 20 °C, kg/m³. */
+/** Sea-level air at about 20 °C, kg/m³. Used when IAT is not logged. */
 const AIR_DENSITY = 1.2;
+/** Specific gas constant of dry air, J/(kg·K). */
+const R_AIR = 287.05;
+
+/**
+ * SAE J1349 correction factor to 25 °C and 99 kPa dry air.
+ *
+ * The baro given stands in for dry-air pressure (humidity is not logged), which
+ * understates the correction by well under 1% on a humid day.
+ */
+export function saeCorrectionFactor(iatC: number, baroKpa: number): number {
+  if (!Number.isFinite(iatC) || !(baroKpa > 50)) return 1;
+  return 1.176 * (99 / baroKpa) * Math.sqrt((iatC + 273.15) / 298.15) - 0.176;
+}
 /** A shift drops rpm by hundreds; sensor jitter never does this. */
 const SHIFT_DROP_RPM = 150;
 /** Samples whose rpm/speed ratio strays further than this are not in the pull's gear. */
@@ -117,7 +146,7 @@ export function crankFromWheel(wheel: number, lossPct: number): number {
   return wheel / (1 - Math.min(60, Math.max(0, lossPct)) / 100);
 }
 
-interface Sample { i: number; t: number; rpm: number; speed: number }
+export interface Sample { i: number; t: number; rpm: number; speed: number }
 
 /**
  * Local linear regression of rpm against time: the value and slope at `t`.
@@ -149,7 +178,7 @@ function localFit(s: Sample[], t: number, half: number): { rpm: number; slope: n
 }
 
 /** Split a log into full-throttle runs, then split each run at gear changes. */
-function findRuns(log: LogFile, threshold: number): Sample[][] {
+export function findRuns(log: LogFile, threshold: number): Sample[][] {
   const rpm = log.byName.get('RPM')!.values;
   const speed = log.byName.get('Speed')!.values;
   const tps = log.byName.get('TPS')!.values;
@@ -173,13 +202,13 @@ function findRuns(log: LogFile, threshold: number): Sample[][] {
 }
 
 /** Drop the run's tail once rpm stops climbing (rev limiter, lift, or wheelspin ending). */
-function trimToClimb(run: Sample[]): Sample[] {
+export function trimToClimb(run: Sample[]): Sample[] {
   let peak = 0;
   for (let k = 1; k < run.length; k++) if (run[k].rpm >= run[peak].rpm) peak = k;
   return run.slice(0, peak + 1);
 }
 
-function autoThreshold(log: LogFile): number {
+export function autoThreshold(log: LogFile): number {
   const tps = log.byName.get('TPS')!.values;
   let max = -Infinity;
   for (let i = 0; i < tps.length; i++) if (isPlausible('TPS', tps[i]) && tps[i] > max) max = tps[i];
@@ -206,7 +235,19 @@ function analysePull(
   }
 
   const half = Math.max(0.1, opts.smoothingSeconds);
-  const rho = AIR_DENSITY;
+
+  // Intake temperature over the pull. -40 is the ECU's "sensor missing" value
+  // and is rejected by the plausibility range, as is anything implausible.
+  const iatCh = log.byName.get('IAT');
+  const baroCh = log.byName.get('Baro');
+  const iats = iatCh ? run.map((s) => iatCh.values[s.i]).filter((v) => isPlausible('IAT', v)) : [];
+  const iatC = iats.length >= run.length / 2 ? median(iats) : NaN;
+  const baros = baroCh ? run.map((s) => baroCh.values[s.i]).filter((v) => isPlausible('Baro', v)) : [];
+  const baroKpa = baros.length ? median(baros) : (opts.baroKpa ?? 101.3);
+  const correctionFactor =
+    (opts.correction ?? 'sae') === 'sae' ? saeCorrectionFactor(iatC, baroKpa) : 1;
+  // Aero drag scales with the air the car is pushing through.
+  const rho = Number.isFinite(iatC) ? (baroKpa * 1000) / (R_AIR * (iatC + 273.15)) : AIR_DENSITY;
   const m = vehicle.massKg;
   const points: DynoPoint[] = [];
   for (const s of run) {
@@ -221,8 +262,8 @@ function analysePull(
       time: s.t,
       rpm: fit.rpm,
       speedKmh: v * 3.6,
-      powerKw: powerW / 1000,
-      torqueNm: powerW / omega,
+      powerKw: (powerW / 1000) * correctionFactor,
+      torqueNm: (powerW / omega) * correctionFactor,
     });
   }
   if (points.length < MIN_POINTS) return { rejected: `${where}: too few samples to fit a curve` };
@@ -240,6 +281,9 @@ function analysePull(
   }
   if (pp === points[points.length - 1]) {
     warnings.push('Power was still rising when the pull ended; the peak is probably higher.');
+  }
+  if ((opts.correction ?? 'sae') === 'sae' && !Number.isFinite(iatC)) {
+    warnings.push('No usable IAT in this pull, so it is not weather-corrected.');
   }
   if (points.some((p) => p.powerKw < 0)) {
     warnings.push('Part of the pull reads negative power — likely downhill, braking or a throttle lift.');
@@ -259,6 +303,9 @@ function analysePull(
     peakPowerRpm: pp.rpm,
     peakTorqueNm: pt.torqueNm,
     peakTorqueRpm: pt.rpm,
+    iatC,
+    baroKpa,
+    correctionFactor,
     warnings,
   };
 }

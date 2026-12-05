@@ -48,6 +48,8 @@ export function DynoPage() {
   const [autoThrottle, setAutoThrottle] = useState(true);
   const [minThrottle, setMinThrottle] = useState(90);
   const [hoverRpm, setHoverRpm] = useState<number | null>(null);
+  const [sae, setSae] = useState(true);
+  const [baroKpa, setBaroKpa] = useState(101.3);
   /** Selected pull id → colour slot. */
   const [slots, setSlots] = useState<Record<string, number>>({});
 
@@ -64,9 +66,12 @@ export function DynoPage() {
     () => runDyno(
       logs.map((l) => l.log),
       vehicle,
-      { ...DEFAULT_DYNO_OPTIONS, smoothingSeconds: smoothing, minThrottle: autoThrottle ? null : minThrottle },
+      {
+        ...DEFAULT_DYNO_OPTIONS, smoothingSeconds: smoothing, minThrottle: autoThrottle ? null : minThrottle,
+        correction: sae ? 'sae' : 'none', baroKpa,
+      },
     ),
-    [logs, vehicle, smoothing, autoThrottle, minThrottle],
+    [logs, vehicle, smoothing, autoThrottle, minThrottle, sae, baroKpa],
   );
 
   // Keep selections that still exist; start with the first few pulls shown.
@@ -201,6 +206,42 @@ export function DynoPage() {
           </div>
 
           <label className="row small" style={{ gap: 6 }}>
+            <input type="checkbox" checked={sae} onChange={(e) => setSae(e.target.checked)} />
+            Weather-correct (SAE J1349)
+          </label>
+          <div className="muted" style={{ fontSize: 11, marginTop: 2, marginBottom: 6 }}>
+            Scales every pull to 25 °C and 99 kPa using the logged IAT, so a pull on a cold
+            morning and one on a hot afternoon compare fairly. Without it, a tune change can
+            look like a gain that was really just cooler air.
+          </div>
+          {sae && (
+            <label className="small" style={{ display: 'block', marginBottom: 10 }}>
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <span>Barometric pressure</span>
+                <span className="row" style={{ gap: 4 }}>
+                  <input
+                    type="number"
+                    value={baroKpa}
+                    step={0.1}
+                    min={60}
+                    max={110}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v)) setBaroKpa(v);
+                    }}
+                    style={{ width: 90, textAlign: 'right' }}
+                  />
+                  <span className="muted" style={{ width: 30 }}>kPa</span>
+                </span>
+              </div>
+              <div className="muted" style={{ fontSize: 11 }}>
+                Sea level ≈ 101.3. Use the station pressure from a weather app (not the
+                sea-level-adjusted figure) if you are at altitude. A logged Baro channel wins.
+              </div>
+            </label>
+          )}
+
+          <label className="row small" style={{ gap: 6 }}>
             <input
               type="checkbox"
               checked={autoThrottle}
@@ -289,6 +330,7 @@ export function DynoPage() {
                       <th title="Road speed per 1000 rpm in this gear">km/h/krpm</th>
                       <th>Peak power</th>
                       <th>Peak torque</th>
+                      <th title="Median intake air temperature and the SAE correction applied">IAT · corr.</th>
                       <th style={{ textAlign: 'left' }}>Notes</th>
                     </tr>
                   </thead>
@@ -329,6 +371,10 @@ export function DynoPage() {
                           <td>
                             {fmtTorque(p.peakTorqueNm, units)} {torqueUnit}
                             <span className="muted"> @ {p.peakTorqueRpm.toFixed(0)}</span>
+                          </td>
+                          <td>
+                            {Number.isFinite(p.iatC) ? `${p.iatC.toFixed(0)}°C` : '—'}
+                            <span className="muted"> ×{p.correctionFactor.toFixed(3)}</span>
                           </td>
                           <td style={{ textAlign: 'left', whiteSpace: 'normal', minWidth: 200, maxWidth: 260 }}>
                             {p.warnings.length === 0 ? (

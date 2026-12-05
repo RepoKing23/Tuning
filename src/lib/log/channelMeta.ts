@@ -45,6 +45,8 @@ export const CHANNEL_META: Record<string, Meta> = {
   MAT: { unit: '°C', group: 'Temps', plausible: [-20, 120] },
   Trans_Temp: { unit: '°C', group: 'Temps', plausible: [-20, 160] },
 
+  Baro: { unit: 'kPa', group: 'Engine', plausible: [60, 110], constantOk: true },
+
   ActiveWGDC: { unit: '%', group: 'Engine', plausible: [0, 100], constantOk: true },
 
   OddClutchTemp: { unit: '°C', group: 'Trans' },
