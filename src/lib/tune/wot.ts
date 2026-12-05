@@ -1027,15 +1027,15 @@ export function recommendWotTiming(
   if (starved > 0) notes.push(`${starved} cell(s) were touched by a pull but not enough to judge.`);
   if (!Number.isFinite(octane)) {
     notes.push(
-      'Octane is not logged (or is empty). The 4B11 blends the High and Low Octane spark maps by ' +
-        'its octane learning, and knock pulls it toward the low map — so edits to the high map ' +
-        'only fully apply at 100%. Add the Octane request to your EvoScan profile.',
+      'Octane is not logged (or is empty). These suggestions are for the High Octane map, which ' +
+        'the ECU runs in full only while its octane learning is at 100% — knock pulls it toward ' +
+        'the Low Octane map. Log Octane to confirm the pulls really ran on the high map.',
     );
   } else if (octane < 95) {
     notes.push(
-      `Octane learning sat at ${octane.toFixed(0)}% during pulls, so the ECU was partly using the ` +
-        'Low Octane Spark Map. Fix the knock first and let it return to 100%, or the high-map ' +
-        'changes will be partly ignored.',
+      `Octane learning sat at ${octane.toFixed(0)}% during pulls, so the timing the ECU ran was ` +
+        'partly from the Low Octane map, not only the High Octane map these suggestions edit. Fix ' +
+        'the knock and let octane return to 100% before trusting the comparison.',
     );
   }
 

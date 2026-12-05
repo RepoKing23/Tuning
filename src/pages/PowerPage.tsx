@@ -22,6 +22,12 @@ import type { SweepVerdict, WotPull } from '../lib/tune/wot';
 import type { Recommendation } from '../lib/tune/types';
 
 const AFR_MAP = 'AFR Map warm';
+/**
+ * The Power tab tunes the High Octane map only. It is the map the ECU runs at
+ * full octane learning, and keeping every analysis on one map means the logged
+ * timing is always compared against the same numbers being edited.
+ */
+const SPARK_MAP = 'High Octane Spark Map';
 const KNOCK_THRESHOLD = 'Knock Control, Active Load Threshold';
 
 const VERDICT_BADGE: Record<SweepVerdict, { cls: string; label: string }> = {
@@ -47,7 +53,6 @@ export function PowerPage({ onOpenTable }: PowerPageProps = {}) {
   const units = getPowerUnits();
   const torqueUnit = units === 'metric' ? 'N·m' : 'lb·ft';
 
-  const [sparkName, setSparkName] = useState('High Octane Spark Map');
   const [bestPowerAfr, setBestPowerAfr] = useState(DEFAULT_WOT_AFR_OPTIONS.bestPowerAfr);
   const [lag, setLag] = useState(WIDEBAND_LAG_S);
   const [minWeight, setMinWeight] = useState(DEFAULT_WOT_AFR_OPTIONS.minWeight);
@@ -68,11 +73,7 @@ export function PowerPage({ onOpenTable }: PowerPageProps = {}) {
     };
   }, [ready, def, rom]);
 
-  const sparkTables = useMemo(
-    () => (def ? def.tables.filter((t) => t.category === 'SPARK' && t.dims === '3D') : []),
-    [def],
-  );
-  const spark = useMemo(() => tableByName(sparkName), [tableByName, sparkName]);
+  const spark = useMemo(() => tableByName(SPARK_MAP), [tableByName]);
   const afrTables = useMemo(() => {
     if (!ready || !def || !rom) return [];
     return def.tables.filter((t) => t.name === AFR_MAP).map((t) => readTable(rom, def, t));
@@ -193,12 +194,13 @@ export function PowerPage({ onOpenTable }: PowerPageProps = {}) {
             Works only on full-throttle pulls: finds where your engine is leaving power, then
             moves AFR and timing toward it one measured step at a time.
           </div>
-          <label className="small">
-            Spark map
-            <select value={sparkName} onChange={(e) => setSparkName(e.target.value)} style={{ width: '100%', marginTop: 4 }}>
-              {sparkTables.map((t) => <option key={t.id} value={t.name}>{t.name}</option>)}
-            </select>
-          </label>
+          <div className="small">
+            Spark map: <strong>{SPARK_MAP}</strong>
+          </div>
+          <div className="muted" style={{ fontSize: 11 }}>
+            Timing analysis and suggestions use the High Octane map only. The Low Octane and
+            Economode maps are never read or changed here.
+          </div>
           <label className="small" style={{ display: 'block', marginTop: 10 }}>
             Best-power AFR: {bestPowerAfr.toFixed(1)}
             <input type="range" min={11.8} max={13.0} step={0.1} value={bestPowerAfr}

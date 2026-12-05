@@ -207,7 +207,7 @@ when the sensor has no reading — is left uncorrected and says so.
 ### Power (assisted WOT tuning)
 
 The steady-state analyses deliberately discard full-throttle pulls: a pull is one
-long rpm transient. The Power tab works on pulls alone, treating them the way
+long rpm transient. The Power tab works on pulls alone, and on the High Octane Spark Map only, treating them the way
 they need to be treated — each sample split between the surrounding cells the way
 the ECU interpolates, the wideband shifted back by its transport delay (adjustable,
 250 ms default), and knock counted on every sample.
